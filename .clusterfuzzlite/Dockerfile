@@ -9,7 +9,7 @@
 # Install our dated nightly and make it win instead. The date below must match
 # fuzz/rust-toolchain.toml and fuzz/README.md. It is bumped by hand; Dependabot
 # does not see it.
-FROM gcr.io/oss-fuzz-base/base-builder-rust:latest@sha256:3428d0a90b1e7efbe2ba947bd1d0c9a70594986b4b6553804547f1fb24cfc92f
+FROM gcr.io/oss-fuzz-base/base-builder-rust:latest@sha256:99ce521d18330119973205ac941a46f3aa5a1b13eb41d193127d1a1321e95c84
 
 # Same profile and component the base image installs for its own nightly
 # (install_rust.sh). cargo-fuzz in the image is a plain cargo binary with no
