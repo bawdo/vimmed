@@ -32,6 +32,12 @@ jobs:
   # The same gate as the local one: cargo xtask ci runs fmt, clippy, test and
   # the repository lints. The toolchain comes from rust-toolchain.toml, which
   # rustup on the runner honours.
+  #
+  # This job also runs the macOS half of the MSRV check (see the msrv job).
+  # It lives here, not in the msrv matrix, so a pull request asks for one
+  # macOS runner instead of two: GitHub's macOS arm64 pool is short of
+  # capacity, and a second request sometimes never got a runner, which
+  # cancelled the job and failed CI result.
   macos:
     name: macOS
     if: github.event_name != 'schedule'
@@ -51,6 +57,21 @@ jobs:
 
       - name: Run the CI gate
         run: cargo xtask ci
+
+      - name: Read the MSRV from Cargo.toml
+        run: |
+          msrv=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].rust_version')
+          if [ -z "$msrv" ] || [ "$msrv" = null ]; then
+            echo "rust-version is not set in Cargo.toml" >&2
+            exit 1
+          fi
+          echo "MSRV=$msrv" >> "$GITHUB_ENV"
+
+      - name: Install the MSRV toolchain
+        run: rustup toolchain install "$MSRV" --profile minimal
+
+      - name: Check the workspace on the MSRV
+        run: cargo "+$MSRV" check --workspace --all-targets --locked
 
   linux:
     name: Linux
@@ -241,16 +262,13 @@ jobs:
   # Checks the workspace on the oldest Rust the manifest promises
   # (rust-version in Cargo.toml), so that promise is tested and not just
   # written down. It reads the version from the manifest, so there is no
-  # second copy to keep in step. Both platforms, as each builds its own shell.
+  # second copy to keep in step. Both platforms, as each builds its own shell:
+  # this job checks Linux, and the macos job runs the same steps for macOS.
   msrv:
-    name: MSRV
+    name: MSRV (Linux)
     if: github.event_name != 'schedule'
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -258,7 +276,6 @@ jobs:
           persist-credentials: false
 
       - name: Install system libraries
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libfontconfig-dev
