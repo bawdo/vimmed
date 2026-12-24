@@ -6,6 +6,14 @@ All notable changes to vimmed are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- `serde_json` is gone from the dependency tree, which clears RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. It only ever arrived as a build-time dependency of `tree-sitter`, and `tree-sitter` 0.27.3 dropped it.
+
+### Changed
+
+- Updated `tree-sitter` and `tree-sitter-highlight` to 0.27.3, which carry upstream parser fixes, along with `toml` 1.2.3, `unicode-segmentation` 1.14.0 and `yeslogic-fontconfig-sys` 6.0.2. The fuzz workspace, CI actions and the ClusterFuzzLite base image are updated too.
+
 ## [0.10.2] - 2026-11-24
 
 ### Changed
