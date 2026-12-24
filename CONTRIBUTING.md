@@ -76,7 +76,7 @@ malformed date or no link reference, fails the `Changelog` check.
 The checks use these pinned tools. Install the same versions to get the same
 results as CI:
 
-- cargo-deny: `cargo install --locked cargo-deny --version 0.21.0`
+- cargo-deny: `cargo install --locked cargo-deny --version 0.22.2`
 - zizmor: `cargo install --locked zizmor --version 1.30.1`
 - typos: `cargo install --locked typos-cli --version 1.53.0`
 - cargo-llvm-cov: `cargo install --locked cargo-llvm-cov --version 0.9.1` (for `cargo xtask ci --coverage`; needs the `llvm-tools-preview` component, which `rust-toolchain.toml` lists)
