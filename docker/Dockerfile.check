@@ -5,7 +5,7 @@
 # workspace is mounted at /work and the cargo registry and target directory
 # live on a named volume, so this image holds only the toolchain, the
 # packagers and system packages.
-FROM rust:1-trixie@sha256:4c4c8ec55be09785e6d6ac45ea9853525a73c15db74009100ac08952e773dfb8
+FROM rust:1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
