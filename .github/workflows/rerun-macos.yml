@@ -1,0 +1,128 @@
+name: Re-run lost macOS jobs
+
+# GitHub is short of hosted Macs. A job that gets none within about 15
+# minutes is cancelled before its first step, which fails CI result on a
+# pull request whose code is fine. This workflow re-runs such a CI run, up
+# to MAX_ATTEMPTS attempts in total. Background and GitHub's own updates:
+# https://github.com/orgs/community/discussions/211885
+# Delete this file once hosted Macs are reliable again.
+#
+# It re-runs only when every job that did not pass is either a macOS job
+# that no runner took or CI result, which fails because of it. A real
+# failure, a run cancelled by hand and a run replaced by a newer push are
+# all left alone. Release runs are left alone too, so nothing is signed or
+# published by a retry nobody asked for.
+#
+# One job watches the run through all its attempts, because an event caused
+# by GITHUB_TOKEN does not start another workflow run, so the end of a
+# re-run may not start this workflow again.
+#
+# zizmor flags workflow_run because it gives a writable token to a run that
+# a fork can cause. Here the job checks out nothing, downloads nothing and
+# runs no code from the pull request. The branch name is the only text a
+# contributor controls, and it reaches the script as an environment variable.
+on: # zizmor: ignore[dangerous-triggers]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: rerun-macos-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    name: Re-run lost macOS jobs
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    # Room for four re-runs that each wait for a Mac and then run the gate.
+    timeout-minutes: 300
+    permissions:
+      actions: write # re-run the failed jobs
+      checks: read # read why a job was cancelled
+    steps:
+      - name: Re-run while the only problem is a missing Mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          MAX_ATTEMPTS: 5
+          POLL_SECONDS: 60
+        run: |
+          set -euo pipefail
+          requested=0
+          while :; do
+            # A failed poll is tried again; timeout-minutes bounds the loop.
+            if ! run=$(gh api "repos/$REPO/actions/runs/$RUN_ID"); then
+              sleep "$POLL_SECONDS"
+              continue
+            fi
+            status=$(jq -r .status <<<"$run")
+            conclusion=$(jq -r .conclusion <<<"$run")
+            attempt=$(jq -r .run_attempt <<<"$run")
+            # Still running, or the re-run asked for has not shown up yet.
+            if [ "$status" != completed ] || [ "$attempt" -le "$requested" ]; then
+              sleep "$POLL_SECONDS"
+              continue
+            fi
+
+            echo "Attempt $attempt ended: $conclusion"
+            if [ "$conclusion" != failure ]; then
+              echo "Nothing to re-run."
+              exit 0
+            fi
+
+            # Re-running a run that a newer push replaced would cancel the
+            # newer one, because both are in the same concurrency group.
+            newer=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
+              -f branch="$HEAD_BRANCH" -f event=pull_request -f per_page=100 \
+              | jq --argjson run "$run" '[.workflow_runs[]
+                  | select(.head_repository.id == $run.head_repository.id
+                      and .run_number > $run.run_number)] | length')
+            if [ "$newer" -gt 0 ]; then
+              echo "A newer CI run exists for this branch; leaving this one."
+              exit 0
+            fi
+
+            # unstarted: macOS jobs cancelled before their first step.
+            # other: anything else that did not pass, apart from CI result.
+            jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$attempt/jobs?per_page=100" \
+              | jq '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+                  | . + {unstarted: (.conclusion == "cancelled"
+                      and (.steps | length) == 0
+                      and any(.labels[]; startswith("macos")))}]')
+            other=$(jq -r '[.[] | select((.unstarted or .name == "CI result") | not) | .name]
+              | join(", ")' <<<"$jobs")
+            if [ -n "$other" ]; then
+              echo "Not re-running, these did not pass: $other"
+              exit 0
+            fi
+            ids=$(jq -r '.[] | select(.unstarted) | .id' <<<"$jobs")
+            if [ -z "$ids" ]; then
+              echo "No macOS job was lost; nothing to re-run."
+              exit 0
+            fi
+            for id in $ids; do
+              lost=$(gh api "repos/$REPO/check-runs/$id/annotations" \
+                | jq 'any(.[]; .message | contains("was not acquired by Runner"))')
+              if [ "$lost" != true ]; then
+                echo "Job $id was cancelled for another reason; leaving the run."
+                exit 0
+              fi
+            done
+
+            if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+              echo "::warning::No Mac after $attempt attempts; re-run CI by hand later."
+              exit 0
+            fi
+            echo "No Mac was available; asking for attempt $((attempt + 1))"
+            gh run rerun "$RUN_ID" --repo "$REPO" --failed
+            requested=$attempt
+            sleep "$POLL_SECONDS"
+          done
