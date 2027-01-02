@@ -34,6 +34,9 @@ through [SECURITY.md](SECURITY.md), not the issue tracker.
 5. Open a pull request. The `CI result` check must pass before it can be
    merged, and it lands as a merge commit so signed commits keep their
    signatures. There is no reviewer requirement, but expect questions.
+   The macOS job is skipped when a change touches only documentation or the
+   fuzzing image. If GitHub has no Mac free, the job is cancelled before it
+   starts and re-run automatically, up to five attempts in total.
 
 Commits are signed and written in the past tense with a subject of about
 50 characters. Australian English in prose.
