@@ -29,6 +29,49 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # Decides whether a pull request needs the macOS job. GitHub's hosted Macs
+  # are scarce, so a change that cannot affect macOS does not ask for one:
+  # every changed file must be in a folder listed here or be a Markdown
+  # file. Nothing macOS-specific reads those, and the Linux job still runs
+  # the full gate on them. Any doubt (an unlisted path, an empty list, no
+  # merge commit to compare) means macOS runs, as does any other event.
+  changes:
+    name: Changed paths
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.paths.outputs.macos }}
+    steps:
+      # A pull request checks out its merge commit, whose first parent is
+      # the base branch. Depth 2 fetches both parents.
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Decide whether macOS is needed
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          macos=true
+          if [ "$EVENT" = pull_request ] && git rev-parse -q --verify 'HEAD^2' > /dev/null; then
+            # --no-renames lists both ends of a move, so moving a source
+            # file into docs still counts as a source change.
+            files=$(git diff --name-only --no-renames 'HEAD^1' HEAD)
+            echo "Changed files:"
+            echo "$files"
+            safe='^(\.clusterfuzzlite|docs|research_notes|reports|bench-results)/|\.md$'
+            if [ -n "$files" ] && ! grep -qvE "$safe" <<<"$files"; then
+              macos=false
+            fi
+          fi
+          echo "macOS needed: $macos"
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
+
   # The same gate as the local one: cargo xtask ci runs fmt, clippy, test and
   # the repository lints. The toolchain comes from rust-toolchain.toml, which
   # rustup on the runner honours.
@@ -37,10 +80,12 @@ jobs:
   # It lives here, not in the msrv matrix, so a pull request asks for one
   # macOS runner instead of two: GitHub's macOS arm64 pool is short of
   # capacity, and a second request sometimes never got a runner, which
-  # cancelled the job and failed CI result.
+  # cancelled the job and failed CI result. rerun-macos.yml re-runs a pull
+  # request's job that no runner took.
   macos:
     name: macOS
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.macos != 'false'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -304,10 +349,10 @@ jobs:
   # Every job in needs is expected to succeed, except the ones a trigger
   # skips on purpose:
   #   workflow_dispatch: none
-  #   pull_request: none
+  #   pull_request: macos, only when the changes job said it is not needed
   #   push (a caller via workflow_call): none
-  #   schedule: macos, linux, linux-smoke, msrv, changelog, typos and reuse (only
-  #     deny and zizmor run)
+  #   schedule: changes, macos, linux, linux-smoke, msrv, changelog, typos and
+  #     reuse (only deny and zizmor run)
   # Any other event expects every job. A failed or cancelled job always
   # fails the gate, and so does a skip that the event does not allow, so a
   # job left out by a bad if: condition cannot pass unnoticed. A job added
@@ -316,7 +361,7 @@ jobs:
   ci-result:
     name: CI result
     if: always()
-    needs: [macos, linux, linux-smoke, msrv, deny, zizmor, changelog, typos, reuse]
+    needs: [changes, macos, linux, linux-smoke, msrv, deny, zizmor, changelog, typos, reuse]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -324,15 +369,20 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           NEEDS: ${{ toJSON(needs) }}
+          MACOS_NEEDED: ${{ needs.changes.outputs.macos }}
         run: |
           set -euo pipefail
           case "$EVENT" in
-            pull_request|push|workflow_dispatch) may_skip='[]' ;;
-            schedule) may_skip='["macos","linux","linux-smoke","msrv","changelog","typos","reuse"]' ;;
+            pull_request)
+              may_skip='[]'
+              if [ "$MACOS_NEEDED" = false ]; then may_skip='["macos"]'; fi
+              ;;
+            push|workflow_dispatch) may_skip='[]' ;;
+            schedule) may_skip='["changes","macos","linux","linux-smoke","msrv","changelog","typos","reuse"]' ;;
             *)        may_skip='[]' ;;
           esac
           # Mirrors needs above, so a job missing from the results fails too.
-          all='["macos","linux","linux-smoke","msrv","deny","zizmor","changelog","typos","reuse"]'
+          all='["changes","macos","linux","linux-smoke","msrv","deny","zizmor","changelog","typos","reuse"]'
           echo "Event: $EVENT (may skip: $may_skip)"
           jq -r 'to_entries[] | "  \(.key): \(.value.result)"' <<<"$NEEDS"
           bad=$(jq -r --argjson all "$all" --argjson skip "$may_skip" '
